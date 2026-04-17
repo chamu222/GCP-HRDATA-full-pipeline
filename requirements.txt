@@ -1,0 +1,186 @@
+# requirements.txt — Install on your local machine and Dataflow workers
+apache-beam[gcp]==2.54.0
+google-cloud-pubsub==2.18.4
+google-cloud-bigquery==3.13.0
+google-cloud-storage==2.13.0
+faker==20.1.0
+
+# =============================================================================
+# STEP-BY-STEP RUN GUIDE
+# =============================================================================
+# Save this file as requirements.txt and follow the steps below
+# =============================================================================
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PRE-REQUISITES
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. Install Google Cloud SDK: https://cloud.google.com/sdk/docs/install
+# 2. Install Python 3.9+
+# 3. Create a GCP project and enable billing
+# 4. Run: gcloud auth login
+# 5. Run: gcloud auth application-default login
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 1: Clone/create project and install dependencies
+# ─────────────────────────────────────────────────────────────────────────────
+# cd hrdata_gcp
+# pip install -r requirements.txt
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 2: GCP infrastructure setup
+# ─────────────────────────────────────────────────────────────────────────────
+# Edit PROJECT_ID, REGION in setup/01_gcp_setup.sh, then:
+# bash setup/01_gcp_setup.sh
+# export GOOGLE_APPLICATION_CREDENTIALS=./hrdata-sa-key.json
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 3: Create BigQuery tables
+# ─────────────────────────────────────────────────────────────────────────────
+# Edit PROJECT_ID in setup/02_create_bq_schemas.py, then:
+# python setup/02_create_bq_schemas.py
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 4: Create Pub/Sub topics
+# ─────────────────────────────────────────────────────────────────────────────
+# bash setup/03_create_pubsub.sh
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 5: Generate sample data and publish to Pub/Sub
+# ─────────────────────────────────────────────────────────────────────────────
+# Quick test (10K records):
+# python sample_data/generate_hr_data.py --records 10000
+#
+# Full daily load simulation (3M records — takes ~30 min):
+# python sample_data/generate_hr_data.py --records 3000000
+#
+# Dry run (generate JSON only, don't publish):
+# python sample_data/generate_hr_data.py --records 10000 --dry-run
+# → Inspect output: sample_data/sample_hr_records.json
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 6: Run Pipeline 1 (streaming — keep running in background)
+# ─────────────────────────────────────────────────────────────────────────────
+# LOCAL TEST (DirectRunner):
+# python pipeline1_raw_ingest/dataflow_raw_ingest.py \
+#   --runner=DirectRunner \
+#   --project=hrdata-gcp-project \
+#   --pubsub_subscription=projects/hrdata-gcp-project/subscriptions/hr-events-raw-sub \
+#   --bq_table=hrdata-gcp-project:hrdata.hr_raw \
+#   --gcs_bucket=gs://hrdata-pipeline-bucket \
+#   --streaming
+#
+# DEPLOY TO DATAFLOW (DataflowRunner — runs continuously):
+# python pipeline1_raw_ingest/dataflow_raw_ingest.py \
+#   --runner=DataflowRunner \
+#   --project=hrdata-gcp-project \
+#   --region=us-central1 \
+#   --temp_location=gs://hrdata-pipeline-bucket/dataflow-temp \
+#   --staging_location=gs://hrdata-pipeline-bucket/dataflow-staging \
+#   --pubsub_subscription=projects/hrdata-gcp-project/subscriptions/hr-events-raw-sub \
+#   --bq_table=hrdata-gcp-project:hrdata.hr_raw \
+#   --gcs_bucket=gs://hrdata-pipeline-bucket \
+#   --streaming \
+#   --max_num_workers=10 \
+#   --autoscaling_algorithm=THROUGHPUT_BASED \
+#   --service_account_email=hrdata-sa@hrdata-gcp-project.iam.gserviceaccount.com
+#
+# → Verify: Go to GCP Console → Dataflow → Jobs
+# → Verify: Query BQ: SELECT COUNT(*) FROM hrdata.hr_raw
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 7: Run Pipeline 2 (batch — parse + delta)
+# ─────────────────────────────────────────────────────────────────────────────
+# Wait for Pipeline 1 to ingest some records first.
+#
+# LOCAL TEST:
+# python pipeline2_parse_delta/dataflow_parse_delta.py \
+#   --runner=DirectRunner \
+#   --project=hrdata-gcp-project \
+#   --delta_cutoff_ts="2024-01-01T00:00:00Z" \
+#   --pipeline_run_id="test_run_001"
+#
+# DEPLOY TO DATAFLOW:
+# python pipeline2_parse_delta/dataflow_parse_delta.py \
+#   --runner=DataflowRunner \
+#   --project=hrdata-gcp-project \
+#   --region=us-central1 \
+#   --temp_location=gs://hrdata-pipeline-bucket/dataflow-temp \
+#   --staging_location=gs://hrdata-pipeline-bucket/dataflow-staging \
+#   --delta_cutoff_ts="2024-01-01T00:00:00Z" \
+#   --pipeline_run_id="manual_run_001" \
+#   --service_account_email=hrdata-sa@hrdata-gcp-project.iam.gserviceaccount.com
+#
+# → Verify: SELECT COUNT(*), MIN(last_modified_date), MAX(last_modified_date)
+#           FROM hrdata.hr_staging
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 8: Run Pipeline 3 (SCD2)
+# ─────────────────────────────────────────────────────────────────────────────
+# Wait for Pipeline 2 to complete.
+#
+# LOCAL TEST:
+# python pipeline3_scd2/dataflow_scd2.py \
+#   --runner=DirectRunner \
+#   --project=hrdata-gcp-project \
+#   --pipeline_run_id="test_run_001"
+#
+# DEPLOY TO DATAFLOW:
+# python pipeline3_scd2/dataflow_scd2.py \
+#   --runner=DataflowRunner \
+#   --project=hrdata-gcp-project \
+#   --region=us-central1 \
+#   --temp_location=gs://hrdata-pipeline-bucket/dataflow-temp \
+#   --staging_location=gs://hrdata-pipeline-bucket/dataflow-staging \
+#   --pipeline_run_id="manual_run_001" \
+#   --service_account_email=hrdata-sa@hrdata-gcp-project.iam.gserviceaccount.com
+#
+# → Verify SCD2:
+#   SELECT dml_action, COUNT(*) FROM hrdata.hr_master GROUP BY dml_action
+#   SELECT * FROM hrdata.hr_master WHERE is_current=TRUE LIMIT 10
+#   -- Check history for one employee:
+#   SELECT emplid, scd_effective_start, scd_effective_end, is_current, dml_action
+#   FROM hrdata.hr_master WHERE emplid='E1234567' ORDER BY scd_effective_start
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STEP 9: Deploy Airflow DAG to Cloud Composer
+# ─────────────────────────────────────────────────────────────────────────────
+# Create Cloud Composer environment (one-time):
+# gcloud composer environments create hrdata-composer \
+#   --location=us-central1 \
+#   --image-version=composer-2.5.0-airflow-2.6.3 \
+#   --node-count=3 \
+#   --machine-type=n1-standard-2
+#
+# Get the DAGs bucket:
+# DAGS_BUCKET=$(gcloud composer environments describe hrdata-composer \
+#   --location=us-central1 --format="value(config.dagGcsPrefix)")
+#
+# Upload DAG:
+# gsutil cp airflow/hrdata_dag.py $DAGS_BUCKET/
+#
+# → Go to Airflow UI → DAGs → hrdata_pipeline → Enable → Trigger manually
+
+# ─────────────────────────────────────────────────────────────────────────────
+# USEFUL BQ QUERIES FOR VERIFICATION
+# ─────────────────────────────────────────────────────────────────────────────
+# -- Count raw messages received today
+# SELECT DATE(ingestion_timestamp), COUNT(*)
+# FROM hrdata.hr_raw
+# GROUP BY 1 ORDER BY 1 DESC;
+#
+# -- Check delta records in staging
+# SELECT COUNT(*), MIN(last_modified_date), MAX(last_modified_date)
+# FROM hrdata.hr_staging;
+#
+# -- SCD2 history for one employee
+# SELECT emplid, first_name, last_name, job_title, annual_salary,
+#        scd_effective_start, scd_effective_end, is_current, dml_action
+# FROM hrdata.hr_master
+# ORDER BY emplid, scd_effective_start;
+#
+# -- Current active employees
+# SELECT COUNT(*) FROM hrdata.hr_master
+# WHERE is_current=TRUE AND is_deleted=FALSE;
+#
+# -- Pipeline run history
+# SELECT * FROM hrdata.hr_metadata ORDER BY event_timestamp DESC LIMIT 20;
