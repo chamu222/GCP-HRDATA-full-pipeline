@@ -8,7 +8,7 @@
 set -e  # Exit on any error
 
 # ---- CONFIGURATION: Change these values ----
-PROJECT_ID="hrdata-gcp-project"       # Your GCP project ID
+PROJECT_ID="project-2b3ad53d-9333-487e-a4a"       # Your GCP project ID
 REGION="us-central1"                  # GCP region
 ZONE="us-central1-a"
 GCS_BUCKET="gs://hrdata-pipeline-bucket"

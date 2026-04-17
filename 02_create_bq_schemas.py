@@ -12,7 +12,7 @@ Run: python setup/02_create_bq_schemas.py
 from google.cloud import bigquery
 
 # ---- CONFIGURATION ----
-PROJECT_ID  = "hrdata-gcp-project"
+PROJECT_ID  = "project-2b3ad53d-9333-487e-a4a"
 DATASET_ID  = "hrdata"
 LOCATION    = "US"
 # -----------------------
